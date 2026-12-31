@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/MoeForge/moego/ojson"
-	"github.com/MoeForge/moego/regexp"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/match"
@@ -19,8 +18,6 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/samber/lo"
 )
-
-var negativeIndexRegexp = regexp.MustCompile(`\.(-\d+)`)
 
 const (
 	paramOverrideClaudeCacheKey        = "claude_prompt_cache_key"
@@ -705,34 +702,73 @@ func checkSingleCondition(doc *ojson.Doc, contextJSON string, condition *Conditi
 	return result, nil
 }
 
-func processNegativeIndex(doc *ojson.Doc, path string) string {
-	matches := negativeIndexRegexp.FindAllStringSubmatch(path, -1)
+func splitPathSegments(path string) []string {
+	var segments []string
+	start := 0
+	escaped := false
+	for i := 0; i < len(path); i++ {
+		if escaped {
+			escaped = false
+			continue
+		}
+		switch path[i] {
+		case '\\':
+			escaped = true
+		case '.':
+			segments = append(segments, path[start:i])
+			start = i + 1
+		}
+	}
+	segments = append(segments, path[start:])
+	return segments
+}
 
-	if len(matches) == 0 {
+func parseNegativeIndexSegment(seg string) (int, bool) {
+	if len(seg) < 2 || seg[0] != '-' {
+		return 0, false
+	}
+	for i := 1; i < len(seg); i++ {
+		if seg[i] < '0' || seg[i] > '9' {
+			return 0, false
+		}
+	}
+	index, err := strconv.Atoi(seg)
+	if err != nil || index >= 0 {
+		return 0, false
+	}
+	return index, true
+}
+
+func processNegativeIndex(doc *ojson.Doc, path string) string {
+	if !strings.Contains(path, ".-") {
 		return path
 	}
 
-	result := path
-	for _, match := range matches {
-		negIndex := match[1]
-		index, _ := strconv.Atoi(negIndex)
-
-		arrayPath := strings.Split(path, negIndex)[0]
-		if strings.HasSuffix(arrayPath, ".") {
-			arrayPath = arrayPath[:len(arrayPath)-1]
+	segments := splitPathSegments(path)
+	changed := false
+	for i := 1; i < len(segments); i++ {
+		index, ok := parseNegativeIndexSegment(segments[i])
+		if !ok {
+			continue
 		}
 
+		arrayPath := strings.Join(segments[:i], ".")
 		array := doc.Get(arrayPath)
-		if array.IsArray() {
-			length := len(array.Array())
-			actualIndex := length + index
-			if actualIndex >= 0 && actualIndex < length {
-				result = strings.Replace(result, match[0], "."+strconv.Itoa(actualIndex), 1)
-			}
+		if !array.IsArray() {
+			continue
+		}
+		length := len(array.Array())
+		actualIndex := length + index
+		if actualIndex >= 0 && actualIndex < length {
+			segments[i] = strconv.Itoa(actualIndex)
+			changed = true
 		}
 	}
 
-	return result
+	if !changed {
+		return path
+	}
+	return strings.Join(segments, ".")
 }
 
 // compareGjsonValues 直接比较两个ojson.Result，支持所有比较模式

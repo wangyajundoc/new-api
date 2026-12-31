@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/MoeForge/moego/ojson"
 	common2 "github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 
@@ -1077,6 +1078,153 @@ func TestApplyParamOverrideNegativeIndexPath(t *testing.T) {
 		t.Fatalf("ApplyParamOverride returned error: %v", err)
 	}
 	assertJSONEqual(t, `{"arr":[{"model":"a"},{"model":"c"}]}`, string(out))
+}
+
+func TestApplyParamOverrideNestedNegativeIndexPaths(t *testing.T) {
+	t.Run("repeated nested -1 when outer array is longer than inner array", func(t *testing.T) {
+		input := []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"m0"}]},{"role":"assistant","content":[{"type":"text","text":"m1"}]},{"role":"user","content":[{"type":"text","text":"m2"}]}]}`)
+		override := map[string]any{
+			"operations": []any{
+				map[string]any{
+					"path":  "messages.-1.content.-1.cache_control",
+					"mode":  "set",
+					"value": map[string]any{"type": "ephemeral"},
+				},
+			},
+		}
+
+		out, err := ApplyParamOverride(input, override, nil)
+		if err != nil {
+			t.Fatalf("ApplyParamOverride returned error: %v", err)
+		}
+		assertJSONEqual(t, `{"messages":[{"role":"user","content":[{"type":"text","text":"m0"}]},{"role":"assistant","content":[{"type":"text","text":"m1"}]},{"role":"user","content":[{"type":"text","text":"m2","cache_control":{"type":"ephemeral"}}]}]}`, string(out))
+	})
+
+	t.Run("repeated nested -1 when inner array is longer than outer array", func(t *testing.T) {
+		input := []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"c0"},{"type":"text","text":"c1"},{"type":"text","text":"c2"}]}]}`)
+		override := map[string]any{
+			"operations": []any{
+				map[string]any{
+					"path":  "messages.-1.content.-1.cache_control",
+					"mode":  "set",
+					"value": map[string]any{"type": "ephemeral"},
+				},
+			},
+		}
+
+		out, err := ApplyParamOverride(input, override, nil)
+		if err != nil {
+			t.Fatalf("ApplyParamOverride returned error: %v", err)
+		}
+		assertJSONEqual(t, `{"messages":[{"role":"user","content":[{"type":"text","text":"c0"},{"type":"text","text":"c1"},{"type":"text","text":"c2","cache_control":{"type":"ephemeral"}}]}]}`, string(out))
+	})
+
+	t.Run("distinct nested negative indices in condition and operation", func(t *testing.T) {
+		input := []byte(`{"messages":[{"content":[{"text":"a"}]},{"content":[{"text":"b0"},{"text":"b1"},{"text":"b2"}]}]}`)
+		override := map[string]any{
+			"operations": []any{
+				map[string]any{
+					"path":  "messages.-1.content.-2.text",
+					"mode":  "set",
+					"value": "updated",
+					"conditions": []any{
+						map[string]any{
+							"path":  "messages.-1.content.-2.text",
+							"mode":  "full",
+							"value": "b1",
+						},
+					},
+				},
+			},
+		}
+
+		out, err := ApplyParamOverride(input, override, nil)
+		if err != nil {
+			t.Fatalf("ApplyParamOverride returned error: %v", err)
+		}
+		assertJSONEqual(t, `{"messages":[{"content":[{"text":"a"}]},{"content":[{"text":"b0"},{"text":"updated"},{"text":"b2"}]}]}`, string(out))
+	})
+
+	t.Run("key containing -N before negative index", func(t *testing.T) {
+		input := []byte(`{"v-1":{"items":["a","b"]}}`)
+		override := map[string]any{
+			"operations": []any{
+				map[string]any{
+					"path":  "v-1.items.-1",
+					"mode":  "set",
+					"value": "c",
+				},
+			},
+		}
+
+		out, err := ApplyParamOverride(input, override, nil)
+		if err != nil {
+			t.Fatalf("ApplyParamOverride returned error: %v", err)
+		}
+		assertJSONEqual(t, `{"v-1":{"items":["a","c"]}}`, string(out))
+	})
+
+	t.Run("non-index key starting with -N is not rewritten", func(t *testing.T) {
+		input := []byte(`{"arr":["a","b"]}`)
+		doc := ojson.NewDoc(input)
+		if got := processNegativeIndex(doc, "arr.-1foo"); got != "arr.-1foo" {
+			t.Fatalf("expected arr.-1foo to remain unchanged, got %q", got)
+		}
+	})
+
+	t.Run("escaped dot before array preserves segment boundary", func(t *testing.T) {
+		input := []byte(`{"a.b":{"items":["x","y"]}}`)
+		override := map[string]any{
+			"operations": []any{
+				map[string]any{
+					"path":  `a\.b.items.-1`,
+					"mode":  "set",
+					"value": "z",
+				},
+			},
+		}
+
+		out, err := ApplyParamOverride(input, override, nil)
+		if err != nil {
+			t.Fatalf("ApplyParamOverride returned error: %v", err)
+		}
+		assertJSONEqual(t, `{"a.b":{"items":["x","z"]}}`, string(out))
+	})
+
+	t.Run("copy with nested negative index source path", func(t *testing.T) {
+		input := []byte(`{"messages":[{"content":[{"text":"m0"}]},{"content":[{"text":"m1"}]}]}`)
+		override := map[string]any{
+			"operations": []any{
+				map[string]any{
+					"mode": "copy",
+					"from": "messages.-1.content.-1.text",
+					"to":   "last_text",
+				},
+			},
+		}
+
+		out, err := ApplyParamOverride(input, override, nil)
+		if err != nil {
+			t.Fatalf("ApplyParamOverride returned error: %v", err)
+		}
+		assertJSONEqual(t, `{"messages":[{"content":[{"text":"m0"}]},{"content":[{"text":"m1"}]}],"last_text":"m1"}`, string(out))
+	})
+
+	t.Run("out-of-bounds negative index stays unresolved", func(t *testing.T) {
+		input := []byte(`{"messages":[{"content":["a"]}]}`)
+		doc := ojson.NewDoc(input)
+		if got := processNegativeIndex(doc, "messages.-5.content.-1"); got != "messages.-5.content.-1" {
+			t.Fatalf("expected out-of-bounds path unchanged, got %q", got)
+		}
+	})
+
+	t.Run("escaped dot before -N is treated as literal key", func(t *testing.T) {
+		input := []byte(`{"arr.-1":"keep"}`)
+		doc := ojson.NewDoc(input)
+		if got := processNegativeIndex(doc, `arr\.-1`); got != `arr\.-1` {
+			t.Fatalf("expected escaped key unchanged, got %q", got)
+		}
+	})
 }
 
 func TestApplyParamOverrideRegexReplaceInvalidPattern(t *testing.T) {
